@@ -1,7 +1,7 @@
 .PHONY: up down logs logs_200 restart
 
 up:
-	docker compose up -d --force-recreate
+	docker compose up -d --build --force-recreate
 
 down:
 	docker compose down
