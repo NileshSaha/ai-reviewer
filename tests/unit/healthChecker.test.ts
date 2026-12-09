@@ -336,16 +336,98 @@ describe('createHealthChecker', () => {
 
     expect(report.status).toBe('healthy');
     expect(report.checks.ai.status).toBe('healthy');
+    expect(report.checks.ai.primary).toMatchObject({
+      name: 'minimax',
+      role: 'primary',
+      status: 'unhealthy',
+      error: 'Auth failed (401)',
+    });
+    expect(report.checks.ai.fallbackProviders).toHaveLength(1);
+    expect(report.checks.ai.fallbackProviders![0]).toMatchObject({
+      name: 'groq',
+      role: 'fallback',
+      status: 'healthy',
+    });
     expect(report.checks.ai.providers).toBeDefined();
     expect(report.checks.ai.providers).toHaveLength(2);
     expect(report.checks.ai.providers![0]).toMatchObject({
       name: 'minimax',
+      role: 'primary',
       status: 'unhealthy',
       error: 'Auth failed (401)',
     });
     expect(report.checks.ai.providers![1]).toMatchObject({
       name: 'groq',
+      role: 'fallback',
       status: 'healthy',
+    });
+  });
+
+  it('populates primary and empty fallbackProviders for a single AI provider', async () => {
+    const clock = createMockClock();
+    const logger = createMockLogger();
+    const github = createMockGitHub(async () => ({ valid: true }));
+    const ai = createMockAI(async () => ({ valid: true }), 'groq');
+
+    const check = createHealthChecker({
+      githubClient: github.client,
+      aiProvider: ai.provider,
+      logger,
+      clock,
+    });
+
+    const report = await check();
+
+    expect(report.checks.ai.primary).toMatchObject({
+      name: 'groq',
+      role: 'primary',
+      status: 'healthy',
+    });
+    expect(report.checks.ai.fallbackProviders).toEqual([]);
+    expect(report.checks.ai.providers).toHaveLength(1);
+    expect(report.checks.ai.providers![0]).toMatchObject({
+      name: 'groq',
+      role: 'primary',
+      status: 'healthy',
+    });
+  });
+
+  it('correctly extracts fallback providers from DynamicAIProvider', async () => {
+    const clock = createMockClock();
+    const logger = createMockLogger();
+    const github = createMockGitHub(async () => ({ valid: true }));
+
+    const p1 = createMockAI(async () => ({ valid: true }), 'minimax');
+    const p2 = createMockAI(async () => ({ valid: false, error: 'Rate limit (429)' }), 'gemini');
+
+    const dynamicProviderMock: any = {
+      name: () => 'minimax (fallback: gemini)',
+      validateApiKey: jest.fn().mockResolvedValue({ valid: true }),
+      generateReview: jest.fn(),
+      getEntries: () => [
+        { name: 'minimax', provider: p1.provider },
+        { name: 'gemini', provider: p2.provider },
+      ],
+    };
+
+    const check = createHealthChecker({
+      githubClient: github.client,
+      aiProvider: dynamicProviderMock,
+      logger,
+      clock,
+    });
+
+    const report = await check();
+
+    expect(report.checks.ai.primary?.name).toBe('minimax');
+    expect(report.checks.ai.primary?.role).toBe('primary');
+    expect(report.checks.ai.primary?.status).toBe('healthy');
+    expect(report.checks.ai.fallbackProviders).toHaveLength(1);
+    expect(report.checks.ai.fallbackProviders![0]).toMatchObject({
+      name: 'gemini',
+      role: 'fallback',
+      status: 'unhealthy',
+      error: 'Rate limit (429)',
     });
   });
 });

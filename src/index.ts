@@ -240,7 +240,77 @@ async function main(): Promise<void> {
             summary: 'Get service health status',
             responses: {
               200: {
-                description: 'Health status report',
+                description: 'Health status report including primary and fallback providers',
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      properties: {
+                        status: { type: 'string', example: 'healthy' },
+                        uptime: { type: 'number', example: 123.45 },
+                        timestamp: { type: 'string', example: '2026-11-27T10:35:00.000Z' },
+                        checks: {
+                          type: 'object',
+                          properties: {
+                            github: {
+                              type: 'object',
+                              properties: {
+                                status: { type: 'string', example: 'healthy' },
+                                latencySeconds: { type: 'number', example: 1 },
+                                error: { type: 'string' },
+                              },
+                            },
+                            ai: {
+                              type: 'object',
+                              properties: {
+                                provider: { type: 'string', example: 'minimax (fallback: groq)' },
+                                status: { type: 'string', example: 'healthy' },
+                                latencySeconds: { type: 'number', example: 2 },
+                                error: { type: 'string' },
+                                primary: {
+                                  type: 'object',
+                                  properties: {
+                                    name: { type: 'string', example: 'minimax' },
+                                    role: { type: 'string', example: 'primary' },
+                                    status: { type: 'string', example: 'healthy' },
+                                    latencySeconds: { type: 'number', example: 2 },
+                                    error: { type: 'string' },
+                                  },
+                                },
+                                fallbackProviders: {
+                                  type: 'array',
+                                  items: {
+                                    type: 'object',
+                                    properties: {
+                                      name: { type: 'string', example: 'groq' },
+                                      role: { type: 'string', example: 'fallback' },
+                                      status: { type: 'string', example: 'healthy' },
+                                      latencySeconds: { type: 'number', example: 1 },
+                                      error: { type: 'string' },
+                                    },
+                                  },
+                                },
+                                providers: {
+                                  type: 'array',
+                                  items: {
+                                    type: 'object',
+                                    properties: {
+                                      name: { type: 'string', example: 'minimax' },
+                                      role: { type: 'string', example: 'primary' },
+                                      status: { type: 'string', example: 'healthy' },
+                                      latencySeconds: { type: 'number', example: 2 },
+                                      error: { type: 'string' },
+                                    },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
               },
             },
           },

@@ -50,7 +50,8 @@ src/
 │   │
 │   ├── github/                     # GitHub module
 │   │   ├── domain/
-│   │   │   └── githubEntities.ts  # GitHub domain entities
+│   │   │   ├── githubEntities.ts  # GitHub domain entities
+│   │   │   └── reviewHistory.ts   # ReviewHistoryEntry (prior feedback)
 │   │   ├── application/
 │   │   │   ├── githubClient.ts    # GitHubClient interface (port)
 │   │   │   └── index.ts
@@ -74,9 +75,11 @@ src/
 │   │   ├── domain/
 │   │   │   ├── reviewedPR.ts      # ReviewedPR entity
 │   │   │   ├── scorer.ts          # Scoring logic (80% threshold)
-│   │   │   └── fileFilter.ts      # File filtering (ignore binaries, locks)
+│   │   │   ├── fileFilter.ts      # File filtering (ignore binaries, locks)
+│   │   │   └── feedbackDedupe.ts  # Suppress restated still-open findings
 │   │   ├── application/
 │   │   │   ├── reviewRepository.ts # ReviewRepository interface (port)
+│   │   │   ├── reviewContextBuilder.ts # Prior feedback + current-code context
 │   │   │   ├── reviewPipeline.ts   # Review orchestration pipeline
 │   │   │   └── index.ts
 │   │   └── infrastructure/
@@ -126,14 +129,17 @@ src/
 │  1. Fetch PR details from GitHub                                │
 │  2. Fetch changed files                                         │
 │  3. Filter files (ignore binaries, locks, dist, etc.)           │
-│  4. Build review prompt                                         │
-│  5. Call AI provider (Minimax/Gemini/OpenRouter/Groq/DeepSeek/OpenAI) │
-│  6. Parse AI response                                           │
-│  7. Decide (APPROVE if score >= 80, else REQUEST_CHANGES)      │
-│  8. Map to GitHub event (see Decision Mapping below)            │
-│  9. Post review to GitHub (score hidden if score < threshold)  │
-│  10. Persist review state                                       │
-│  11. Publish ReviewCompleted/Failed event                       │
+│  4. Fetch review history (all reviewers + PR author)            │
+│  5. Pin current code at head SHA to referenced files            │
+│  6. Build context (dedupe, prioritise, budget)                  │
+│  7. Build review prompt (diff + history + untrusted guard)      │
+│  8. Call AI provider (Minimax/Gemini/OpenRouter/Groq/DeepSeek/OpenAI) │
+│  9. Parse AI response (issues + previousFeedback)               │
+│  10. Decide (APPROVE if score >= 80, else REQUEST_CHANGES)      │
+│  11. Map to GitHub event (see Decision Mapping below)           │
+│  12. Post review (score hidden if score < threshold)            │
+│  13. Persist review state                                       │
+│  14. Publish ReviewCompleted/Failed event                       │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -214,6 +220,47 @@ The body never contains the literal token `REQUEST_CHANGES` — the header shows
 The `ReviewCompletedEvent.decision` field reflects the **scoring** decision, not the GitHub event. Subscribers comparing scores to `APPROVAL_THRESHOLD` see the raw decision; if you need to know whether GitHub was blocked, inspect `event` separately.
 
 ---
+
+---
+
+## Review History (Iterative Re-review)
+
+Re-reviews include feedback from **everyone** — human reviewers, the PR author and the AI itself. The AI's own comments are a particularly important subset, never the exclusive source.
+
+### Sources collected per review
+
+| Source | GitHub endpoint | Purpose |
+|--------|-----------------|---------|
+| Review bodies | `pulls.listReviews` | Overall review feedback + review state |
+| Inline review comments | `pulls.listReviewComments` | Feedback on specific lines |
+| Inline replies | `pulls.listReviewComments` (`in_reply_to_id`) | Discussion and final decisions |
+| PR conversation comments | `issues.listComments` | Broader implementation decisions |
+
+`ReviewHistoryEntry` carries a stable identity: `kind` + `id` (→ reference `inline:1234`), `threadId`, `author`, `path`, `line`/`originalLine`, `outdated`, `reviewId`, `state`, body and `updatedAt`. The reference survives force pushes, so feedback stays comparable across reviews.
+
+### Context building (`review/application/reviewContextBuilder.ts`)
+
+1. Deduplicate by `kind:id`.
+2. Group inline replies under their thread root; link threads to the review body that produced them.
+3. Drop noise (`/lgtm`, `+1`, HTML-comment-only bodies).
+4. Prioritise: feedback on files changed since the last reviewed SHA → threads with replies → `outdated` anchors → the AI's own feedback → recency.
+5. Bound the context to `MAX_CONTEXT_CHARS` (5400) with an explicit omission marker.
+6. Pin the **current code at head SHA** for up to 3 referenced files, in a line-numbered window around the commented line.
+7. A history failure never fails the review — it degrades to `[Prior feedback unavailable: …]`.
+
+### Feedback states
+
+The AI must classify every prior item as exactly one of:
+
+| State | Meaning |
+|-------|---------|
+| `addressed` | Current code demonstrates the feedback was implemented |
+| `still_open` | Current code still exhibits the reported problem |
+| `cannot_verify` | Evidence is insufficient (missing file, truncated context, …) |
+
+GitHub's `resolved` thread state is **not** treated as correctness, and `outdated` threads are re-evaluated against the pinned code window. Results are returned in `AIReviewResult.previousFeedback` (`FeedbackAssessment[]`) and rendered as the `### 🧭 Previous Feedback` table using the neutral labels `Addressed` / `Still open` / `Cannot verify` — never the literal `REQUEST_CHANGES` token.
+
+New inline comments that match a `still_open` finding on the same file and line (≥40% token overlap) are suppressed by `review/domain/feedbackDedupe.ts`, so re-reviews do not repeat themselves.
 
 ## Ports (Interfaces)
 

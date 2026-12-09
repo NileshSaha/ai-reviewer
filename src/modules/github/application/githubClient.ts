@@ -1,4 +1,5 @@
 import { GitHubRepository, GitHubPullRequest, GitHubFile, GitHubReviewInput, GitHubReview } from '../domain/githubEntities';
+import { ReviewHistoryEntry } from '../domain/reviewHistory';
 
 export interface GitHubClient {
   getAuthenticatedUser(): Promise<{ login: string }>;
@@ -16,6 +17,10 @@ export interface GitHubClient {
   getPullRequest(owner: string, repo: string, prNumber: number): Promise<GitHubPullRequest>;
 
   getPullRequestFiles(owner: string, repo: string, prNumber: number): Promise<GitHubFile[]>;
+
+  getReviewHistory(owner: string, repo: string, prNumber: number): Promise<ReviewHistoryEntry[]>;
+
+  getFileAtCommit(owner: string, repo: string, path: string, ref: string): Promise<string | null>;
 
   compareCommits(
     owner: string,

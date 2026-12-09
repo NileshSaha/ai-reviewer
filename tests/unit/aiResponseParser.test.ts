@@ -243,4 +243,53 @@ describe('parseAIReviewResponse', () => {
     expect(result.issues[0].file).toBe('src/a.ts');
     expect(result.issues[0].description).toBe('Critical bug');
   });
+
+  it('normalizes previous feedback statuses onto the three canonical states', () => {
+    const input = JSON.stringify({
+      score: 80,
+      summary: 'Assessed earlier feedback',
+      verdict: 'REQUEST_CHANGES',
+      strengths: [],
+      issues: [],
+      security: null,
+      performance: null,
+      comments: [],
+      overallComment: '',
+      previousFeedback: [
+        { reference: 'inline:1', status: 'Fixed', note: 'guard added' },
+        { reference: 'inline:2', status: 'still open', file: 'src/a.ts', line: 10, note: 'cap missing' },
+        { reference: 'inline:3', status: 'Resolved', note: 'thread closed' },
+        { reference: 'inline:4', status: 'something-else', note: 'unclear' },
+        { reference: '', status: 'addressed', note: 'no reference, dropped' },
+      ],
+    });
+
+    const result = parser.parseTestResponse(input);
+    const assessments = result.previousFeedback ?? [];
+
+    expect(assessments).toHaveLength(4);
+    expect(assessments[0]).toMatchObject({ reference: 'inline:1', status: 'addressed' });
+    expect(assessments[1]).toMatchObject({ reference: 'inline:2', status: 'still_open', file: 'src/a.ts', line: 10 });
+    expect(assessments[2]).toMatchObject({ reference: 'inline:3', status: 'addressed' });
+    expect(assessments[3]).toMatchObject({ reference: 'inline:4', status: 'cannot_verify' });
+  });
+
+  it('caps previous feedback assessments and defaults to an empty array', () => {
+    const many = Array.from({ length: 60 }, (_, index) => ({
+      reference: `inline:${index}`,
+      status: 'addressed',
+    }));
+    const capped = parser.parseTestResponse(
+      JSON.stringify({ score: 80, previousFeedback: many })
+    );
+    expect(capped.previousFeedback).toHaveLength(50);
+
+    const missing = parser.parseTestResponse(JSON.stringify({ score: 80 }));
+    expect(missing.previousFeedback).toEqual([]);
+  });
+
+  it('keeps an empty previous feedback array on the raw text fallback', () => {
+    const result = parser.parseTestResponse('not json at all');
+    expect(result.previousFeedback).toEqual([]);
+  });
 });

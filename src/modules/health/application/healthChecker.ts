@@ -19,6 +19,7 @@ export interface GitHubCheck extends ComponentCheck {
 
 export interface IndividualAICheck {
   name: string;
+  role?: 'primary' | 'fallback';
   status: CheckStatus;
   latencySeconds: number;
   error?: string;
@@ -29,6 +30,8 @@ export interface AICheck extends ComponentCheck {
   status: CheckStatus;
   latencySeconds: number;
   error?: string;
+  primary?: IndividualAICheck;
+  fallbackProviders?: IndividualAICheck[];
   providers?: IndividualAICheck[];
 }
 
@@ -104,13 +107,15 @@ export function createHealthChecker(deps: HealthCheckerDeps): () => Promise<Heal
       githubCheck = { status: 'unhealthy', latencySeconds: githubResult.latencySeconds, error: githubResult.error };
     }
 
-    const individualChecks: IndividualAICheck[] = aiResults.map((res) => {
+    const individualChecks: IndividualAICheck[] = aiResults.map((res, index) => {
+      const role: 'primary' | 'fallback' = index === 0 ? 'primary' : 'fallback';
       if (res.value !== undefined && res.error === undefined) {
         if (res.value.valid) {
-          return { name: res.name, status: 'healthy' as CheckStatus, latencySeconds: res.latencySeconds };
+          return { name: res.name, role, status: 'healthy' as CheckStatus, latencySeconds: res.latencySeconds };
         }
         return {
           name: res.name,
+          role,
           status: 'unhealthy' as CheckStatus,
           latencySeconds: res.latencySeconds,
           error: res.value.error,
@@ -118,6 +123,7 @@ export function createHealthChecker(deps: HealthCheckerDeps): () => Promise<Heal
       }
       return {
         name: res.name,
+        role,
         status: 'unhealthy' as CheckStatus,
         latencySeconds: res.latencySeconds,
         error: res.error,
@@ -128,11 +134,16 @@ export function createHealthChecker(deps: HealthCheckerDeps): () => Promise<Heal
     const maxAiLatency = individualChecks.reduce((max, c) => Math.max(max, c.latencySeconds), 0);
     const firstError = individualChecks.find((c) => c.error)?.error;
 
+    const primaryCheck = individualChecks[0];
+    const fallbackChecks = individualChecks.slice(1);
+
     const aiCheck: AICheck = {
       provider: deps.aiProvider.name(),
       status: anyAiHealthy ? 'healthy' : 'unhealthy',
       latencySeconds: maxAiLatency,
       error: anyAiHealthy ? undefined : firstError,
+      primary: primaryCheck,
+      fallbackProviders: fallbackChecks,
       providers: individualChecks,
     };
 

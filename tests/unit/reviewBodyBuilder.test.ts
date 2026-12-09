@@ -377,3 +377,75 @@ describe('buildInlineComments', () => {
     expect(comments[0].line).toBe(10);
   });
 });
+
+describe('buildReviewBody previous feedback', () => {
+  it('renders a neutral assessment table for prior feedback', () => {
+    const result = makeScoringResult({ decision: 'REQUEST_CHANGES', score: 72 });
+    const body = buildReviewBody(result, {
+      summary: 'Some feedback addressed',
+      strengths: [],
+      issues: [makeIssue({ severity: 'minor', description: 'Cleanup' })],
+      security: null,
+      performance: null,
+      overallComment: '',
+      previousFeedback: [
+        { reference: 'inline:1', status: 'addressed', note: 'Guard added in the handler' },
+        { reference: 'inline:2', status: 'still_open', note: 'Retry cap still missing' },
+        { reference: 'conversation:3', status: 'cannot_verify', note: 'File not part of this diff' },
+      ],
+    }, 'groq', 'COMMENT', false);
+
+    expect(body).toContain('### 🧭 Previous Feedback');
+    expect(body).toContain('| Reference | Status | Note |');
+    expect(body).toContain('| `inline:1` | Addressed | Guard added in the handler |');
+    expect(body).toContain('| `inline:2` | Still open | Retry cap still missing |');
+    expect(body).toContain('| `conversation:3` | Cannot verify | File not part of this diff |');
+    // Status labels must stay neutral — the body never contains the GitHub event token.
+    expect(body).not.toContain('REQUEST_CHANGES');
+  });
+
+  it('omits the section when nothing was assessed', () => {
+    const result = makeScoringResult({ decision: 'APPROVE', score: 90 });
+    const body = buildReviewBody(result, {
+      summary: 'Looks good',
+      strengths: ['Clean'],
+      issues: [],
+      security: null,
+      performance: null,
+      overallComment: '',
+    }, 'groq', 'APPROVE', false);
+
+    expect(body).not.toContain('Previous Feedback');
+  });
+
+  it('escapes pipes so the markdown table cannot break', () => {
+    const result = makeScoringResult({ decision: 'REQUEST_CHANGES', score: 60 });
+    const body = buildReviewBody(result, {
+      summary: 'Issues',
+      strengths: [],
+      issues: [],
+      security: null,
+      performance: null,
+      overallComment: '',
+      previousFeedback: [{ reference: 'inline:9', status: 'addressed', note: 'a | b' }],
+    }, 'groq', 'REQUEST_CHANGES', false);
+
+    expect(body).toContain('a \\| b');
+  });
+
+  it('leaves the AI-provided overallComment body untouched', () => {
+    const result = makeScoringResult({ decision: 'APPROVE', score: 92 });
+    const body = buildReviewBody(result, {
+      summary: 'Good',
+      strengths: [],
+      issues: [],
+      security: null,
+      performance: null,
+      overallComment: 'Custom formatted comment',
+      previousFeedback: [{ reference: 'inline:1', status: 'addressed', note: 'done' }],
+    }, 'groq', 'APPROVE', false);
+
+    expect(body).toContain('Custom formatted comment');
+    expect(body).not.toContain('Previous Feedback');
+  });
+});

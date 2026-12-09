@@ -79,4 +79,23 @@ describe('DynamicAIProvider', () => {
     expect(dynamicProvider.name()).toContain('gemini');
     expect(mockPriorityRepo.setPriorityOrder).toHaveBeenCalledWith(['gemini', 'groq', 'minimax']);
   });
+
+  it('exposes getEntries() delegating to the underlying fallback chain', async () => {
+    const dynamicProvider = new DynamicAIProvider(
+      mockConfig,
+      createMockLogger(),
+      mockPriorityRepo,
+      ['minimax', 'gemini']
+    );
+
+    const entries = dynamicProvider.getEntries();
+    expect(entries.length).toBeGreaterThanOrEqual(2);
+    expect(entries[0].name).toBe('minimax');
+    expect(entries[1].name).toBe('gemini');
+
+    await dynamicProvider.updatePriorityOrder(['gemini', 'groq']);
+    const updatedEntries = dynamicProvider.getEntries();
+    expect(updatedEntries[0].name).toBe('gemini');
+    expect(updatedEntries[1].name).toBe('groq');
+  });
 });

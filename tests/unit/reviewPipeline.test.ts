@@ -39,7 +39,9 @@ describe('ReviewPipeline', () => {
   };
 
   const mockGitHubClient = {
-    getAuthenticatedUser: jest.fn(),
+    getAuthenticatedUser: jest.fn().mockResolvedValue({ login: 'reviewer-bot' }),
+    getReviewHistory: jest.fn().mockResolvedValue([]),
+    getFileAtCommit: jest.fn().mockResolvedValue(null),
     getRepository: jest.fn(),
     listCollaboratorRepositories: jest.fn(),
     listPullRequestsWithReviewRequests: jest.fn(),
@@ -109,6 +111,29 @@ describe('ReviewPipeline', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('passes prior discussion to the AI on a review', async () => {
+    mockGitHubClient.getReviewHistory.mockResolvedValueOnce([
+      { kind: 'conversation', id: 10, author: 'human', body: 'Please verify authorization', updatedAt: '2026-01-01' },
+    ]);
+    const pipeline = createReviewPipeline({
+      githubClient: mockGitHubClient as any, aiProvider: mockAIProvider as any,
+      reviewRepository: mockReviewRepository as any, eventBus: mockEventBus as any,
+      approvalThreshold: 80, logger: createMockLogger(), clock: createMockClock(),
+    });
+    await pipeline.handleReviewRequested({
+      type: EVENT_TYPES.REVIEW_REQUESTED,
+      payload: {
+        correlationId: 'history', repository: 'owner/repo', prNumber: 32,
+        prTitle: 'Fix', prBody: null, author: 'dev-user', baseBranch: 'main',
+        headBranch: 'feature', headSha: 'abc12345', requestedAt: '2026-01-01',
+      },
+    });
+    expect(mockAIProvider.generateReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewContext: expect.stringContaining('Please verify authorization') }),
+      expect.anything()
+    );
   });
 
   it('filters inline comments to only lines present in diff hunks', async () => {
@@ -620,5 +645,115 @@ describe('ReviewPipeline', () => {
     const reviewInputArg = mockGitHubClient.createReview.mock.calls[0][3];
     expect(reviewInputArg.body).not.toContain('**Score:**');
     expect(reviewInputArg.event).toBe('COMMENT');
+  });
+
+  it('reports prior feedback assessments in the review body', async () => {
+    mockAIProvider.generateReview.mockResolvedValueOnce({
+      score: 55,
+      summary: 'Some feedback still open',
+      verdict: 'REQUEST_CHANGES',
+      strengths: [],
+      issues: [{ severity: 'critical', file: 'src/app.ts', line: 11, description: 'Still broken' }],
+      security: null,
+      performance: null,
+      comments: [],
+      overallComment: '',
+      previousFeedback: [
+        { reference: 'inline:1', status: 'addressed', note: 'Guard added' },
+        { reference: 'inline:2', status: 'still_open', note: 'Retry cap still missing' },
+      ],
+    });
+
+    const pipeline = createReviewPipeline({
+      githubClient: mockGitHubClient as any,
+      aiProvider: mockAIProvider as any,
+      reviewRepository: mockReviewRepository as any,
+      eventBus: mockEventBus as any,
+      approvalThreshold: 80,
+      logger: createMockLogger(),
+      clock: createMockClock(),
+    });
+
+    await pipeline.handleReviewRequested({
+      type: EVENT_TYPES.REVIEW_REQUESTED,
+      payload: {
+        correlationId: 'feedback',
+        repository: 'owner/repo',
+        prNumber: 32,
+        prTitle: 'Fix issue',
+        prBody: null,
+        author: 'dev-user',
+        baseBranch: 'main',
+        headBranch: 'feat/test',
+        headSha: 'abc12345',
+        requestedAt: '2026-08-19T10:00:00Z',
+      },
+    });
+
+    const reviewInputArg = mockGitHubClient.createReview.mock.calls[0][3];
+    expect(reviewInputArg.body).toContain('### 🧭 Previous Feedback');
+    expect(reviewInputArg.body).toContain('| `inline:1` | Addressed | Guard added |');
+    expect(reviewInputArg.body).toContain('| `inline:2` | Still open | Retry cap still missing |');
+    expect(reviewInputArg.body).not.toContain('REQUEST_CHANGES');
+  });
+
+  it('does not re-post an inline comment the AI confirmed as still open', async () => {
+    mockAIProvider.generateReview.mockResolvedValueOnce({
+      score: 55,
+      summary: 'Known issue persists',
+      verdict: 'REQUEST_CHANGES',
+      strengths: [],
+      issues: [
+        {
+          severity: 'critical',
+          file: 'src/app.ts',
+          line: 11,
+          description: 'Authorization check missing on update endpoint',
+        },
+      ],
+      security: null,
+      performance: null,
+      comments: [],
+      overallComment: '',
+      previousFeedback: [
+        {
+          reference: 'inline:1',
+          status: 'still_open',
+          file: 'src/app.ts',
+          line: 11,
+          note: 'authorization check missing on update endpoint',
+        },
+      ],
+    });
+
+    const pipeline = createReviewPipeline({
+      githubClient: mockGitHubClient as any,
+      aiProvider: mockAIProvider as any,
+      reviewRepository: mockReviewRepository as any,
+      eventBus: mockEventBus as any,
+      approvalThreshold: 80,
+      logger: createMockLogger(),
+      clock: createMockClock(),
+    });
+
+    await pipeline.handleReviewRequested({
+      type: EVENT_TYPES.REVIEW_REQUESTED,
+      payload: {
+        correlationId: 'dedupe',
+        repository: 'owner/repo',
+        prNumber: 32,
+        prTitle: 'Fix issue',
+        prBody: null,
+        author: 'dev-user',
+        baseBranch: 'main',
+        headBranch: 'feat/test',
+        headSha: 'abc12345',
+        requestedAt: '2026-08-19T10:00:00Z',
+      },
+    });
+
+    const reviewInputArg = mockGitHubClient.createReview.mock.calls[0][3];
+    expect(reviewInputArg.comments).toBeUndefined();
+    expect(reviewInputArg.body).toContain('### 🧭 Previous Feedback');
   });
 });

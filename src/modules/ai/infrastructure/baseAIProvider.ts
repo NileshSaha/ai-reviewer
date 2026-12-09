@@ -1,7 +1,17 @@
-import { AIReviewResult, PRDetails, DiffContent, ReviewDecision, IssueSeverity } from '../application/aiTypes';
+import {
+  AIReviewResult,
+  PRDetails,
+  DiffContent,
+  ReviewDecision,
+  IssueSeverity,
+  FeedbackStatus,
+  FeedbackAssessment,
+} from '../application/aiTypes';
 import { Logger } from '../../../shared/types/logger';
 import { AIProviderError } from '../../../shared/types/errors';
 import { DEFAULT_TOKEN_BUDGET, ReviewOptions, TokenBudget } from '../application/aiProvider';
+
+const MAX_FEEDBACK_ASSESSMENTS = 50;
 
 export type AIResponse = AIReviewResult;
 
@@ -228,6 +238,22 @@ export abstract class BaseAIProvider {
     return Math.min(100, Math.max(0, num));
   }
 
+  /**
+   * Maps the provider's wording onto the three canonical feedback states.
+   * Anything unrecognised degrades to `cannot_verify` so a model can never
+   * silently claim a finding was fixed.
+   */
+  protected normalizeFeedbackStatus(value: any): FeedbackStatus {
+    const text = String(value ?? '')
+      .toLowerCase()
+      .replace(/[\s-]+/g, '_');
+    if (['addressed', 'fixed', 'resolved', 'done', 'implemented'].includes(text)) return 'addressed';
+    if (['still_open', 'open', 'unresolved', 'outstanding', 'not_addressed', 'pending'].includes(text)) {
+      return 'still_open';
+    }
+    return 'cannot_verify';
+  }
+
   protected parseAIReviewResponse(content: string): AIReviewResult {
     try {
       // 1. Strip reasoning/thinking tags emitted by reasoning models (e.g. <think>...</think>, <thought>...</thought>, <reasoning>...</reasoning>)
@@ -332,17 +358,33 @@ export abstract class BaseAIProvider {
         ? String(parsed.overallComment)
         : '';
 
+      const previousFeedback: FeedbackAssessment[] = Array.isArray(parsed.previousFeedback)
+        ? parsed.previousFeedback
+            .filter((item: any) => item && typeof item.reference === 'string' && item.reference.trim())
+            .slice(0, MAX_FEEDBACK_ASSESSMENTS)
+            .map((item: any) => ({
+              reference: String(item.reference).trim(),
+              status: this.normalizeFeedbackStatus(item.status),
+              ...(item.author ? { author: String(item.author) } : {}),
+              ...(item.file ? { file: String(item.file) } : {}),
+              ...(Number(item.line) ? { line: Number(item.line) } : {}),
+              ...(item.note ? { note: String(item.note).trim() } : {}),
+            }))
+        : [];
+
       this.logger.debug('Parsed AI review response', {
         score,
         verdict,
         strengths_count: strengths.length,
         issues_count: issues.length,
         comments_count: comments.length,
+        previous_feedback_count: previousFeedback.length,
+        still_open_count: previousFeedback.filter((item) => item.status === 'still_open').length,
         has_security_concern: security !== null,
         has_perf_concern: performance !== null,
       });
 
-      return { score, summary, verdict, strengths, issues, security, performance, comments, overallComment };
+      return { score, summary, verdict, strengths, issues, security, performance, comments, overallComment, previousFeedback };
     } catch {
       this.logger.warn('Failed to parse AI response as JSON, using raw text fallback', { content });
 
@@ -372,6 +414,7 @@ export abstract class BaseAIProvider {
         performance: null,
         comments: [],
         overallComment: '',
+        previousFeedback: [],
       };
     }
   }

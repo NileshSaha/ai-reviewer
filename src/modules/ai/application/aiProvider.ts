@@ -26,6 +26,7 @@ export interface AIProvider {
   ): Promise<AIReviewResult>;
   name(): string;
   validateApiKey(): Promise<{ valid: boolean; error?: string }>;
+  getEntries?(): Array<{ name: string; provider: AIProvider }>;
 }
 
 export { AIReviewResult, PRDetails, DiffContent };

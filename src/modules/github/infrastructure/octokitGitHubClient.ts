@@ -11,6 +11,7 @@ import { GitHubRepository as GitHubRepoEntity, GitHubPullRequest as GHPREntity, 
 import { Logger } from '../../../shared/types/logger';
 import { GitHubAPIError, RateLimitError } from '../../../shared/types/errors';
 import { Clock } from '../../../shared/types/clock';
+import { ReviewHistoryEntry } from '../domain/reviewHistory';
 
 const RETRYABLE_STATUS_CODES = [500, 502, 503, 504];
 const MAX_RETRIES = 3;
@@ -177,6 +178,53 @@ export class OctokitGitHubClient implements GitHubClient {
     }
 
     return files;
+  }
+
+  async getReviewHistory(owner: string, repo: string, prNumber: number): Promise<ReviewHistoryEntry[]> {
+    const entries: ReviewHistoryEntry[] = [];
+    const perPage = 100;
+    for (const kind of ['review', 'inline', 'conversation'] as const) {
+      for (let page = 1; ; page++) {
+        const params = { owner, repo, per_page: perPage, page };
+        const response = await this.requestWithRetry<{ data: any[] }>(() => {
+          if (kind === 'review') return this.client.pulls.listReviews({ ...params, pull_number: prNumber });
+          if (kind === 'inline') return this.client.pulls.listReviewComments({ ...params, pull_number: prNumber });
+          return this.client.issues.listComments({ ...params, issue_number: prNumber });
+        });
+        for (const item of response.data as any[]) {
+          if (!item.body) continue;
+          entries.push({
+            kind, id: item.id, author: item.user?.login ?? 'unknown', body: item.body,
+            updatedAt: item.updated_at ?? item.submitted_at ?? item.created_at ?? '',
+            ...(kind === 'inline' ? {
+              path: item.path,
+              line: item.line ?? item.original_line ?? null,
+              originalLine: item.original_line ?? null,
+              // REST reports `line: null` once the comment's anchor is gone from the current diff.
+              outdated: item.line === null || item.line === undefined ? Boolean(item.original_line) : false,
+              replyToId: item.in_reply_to_id,
+              threadId: item.in_reply_to_id ?? item.id,
+              reviewId: item.pull_request_review_id,
+            } : {}),
+            ...(kind === 'review' ? { state: item.state, threadId: item.id } : {}),
+          });
+        }
+        if (response.data.length < perPage) break;
+      }
+    }
+    return entries;
+  }
+
+  async getFileAtCommit(owner: string, repo: string, path: string, ref: string): Promise<string | null> {
+    try {
+      const response = await this.requestWithRetry(() => this.client.repos.getContent({ owner, repo, path, ref }));
+      const data = response.data;
+      if (Array.isArray(data) || data.type !== 'file' || data.encoding !== 'base64' || !data.content) return null;
+      return Buffer.from(data.content, 'base64').toString('utf8');
+    } catch (error: any) {
+      if ((error.statusCode ?? error.status) === 404) return null;
+      throw error;
+    }
   }
 
   async compareCommits(

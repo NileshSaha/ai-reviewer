@@ -4,6 +4,7 @@ import { AIConfig } from '../../../config/types';
 import { Logger } from '../../../shared/types/logger';
 import { createAIProvider } from './aiFactory';
 import { ProviderPriorityRepository } from '../application/providerPriorityRepository';
+import { ProviderEntry } from './fallbackAIProvider';
 
 export class DynamicAIProvider implements AIProvider {
   private currentProvider: AIProvider;
@@ -19,6 +20,13 @@ export class DynamicAIProvider implements AIProvider {
 
   name(): string {
     return this.currentProvider.name();
+  }
+
+  getEntries(): ProviderEntry[] {
+    if (typeof (this.currentProvider as any).getEntries === 'function') {
+      return (this.currentProvider as any).getEntries();
+    }
+    return [{ name: this.currentProvider.name(), provider: this.currentProvider }];
   }
 
   async validateApiKey(): Promise<{ valid: boolean; error?: string }> {

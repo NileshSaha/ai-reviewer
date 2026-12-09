@@ -136,18 +136,34 @@ You can inspect the live health and latency of all configured providers at `GET 
 ```json
 {
   "status": "healthy",
+  "uptime": 123.45,
+  "timestamp": "2026-11-27T10:35:00.000Z",
   "checks": {
     "github": {
       "status": "healthy",
       "latencySeconds": 1
     },
     "ai": {
-      "provider": "minimax-user1 (fallback: groq)",
+      "provider": "minimax (fallback: groq)",
       "status": "healthy",
       "latencySeconds": 5,
+      "primary": {
+        "name": "minimax",
+        "role": "primary",
+        "status": "healthy",
+        "latencySeconds": 5
+      },
+      "fallbackProviders": [
+        {
+          "name": "groq",
+          "role": "fallback",
+          "status": "healthy",
+          "latencySeconds": 1
+        }
+      ],
       "providers": [
-        { "name": "minimax-user1", "status": "healthy", "latencySeconds": 5 },
-        { "name": "groq", "status": "healthy", "latencySeconds": 1 }
+        { "name": "minimax", "role": "primary", "status": "healthy", "latencySeconds": 5 },
+        { "name": "groq", "role": "fallback", "status": "healthy", "latencySeconds": 1 }
       ]
     }
   }
@@ -300,6 +316,36 @@ Remove yourself as reviewer → wait one poll cycle → re-add yourself. The PR 
 DELETE FROM reviewed_prs WHERE repository = 'owner/repo' AND pr_number = 123;
 ```
 No restart needed — the new SHA passes the `processedPRs` check automatically.
+
+## Iterative Re-review Context
+
+Every review reads the existing PR discussion first, so re-reviews track outstanding feedback instead of repeating themselves.
+
+**Sources included:** review bodies, inline review comments, inline replies and PR conversation comments — from human reviewers, the PR author and the AI itself. The AI's own comments are an important subset, never the only source.
+
+**How each item is judged:**
+
+| Status | Meaning |
+|--------|---------|
+| Addressed | The current code shows the feedback was implemented |
+| Still open | The current code still shows the problem |
+| Cannot verify | Available evidence is insufficient |
+
+GitHub's "resolved" thread marker is **not** treated as proof the code is correct, and comments whose anchor moved (`outdated`) are re-checked. Every item is evaluated against the code at the current head commit.
+
+Results appear in the review body:
+
+| Reference | Status | Note |
+|-----------|--------|------|
+| `inline:1234` | Still open | Retry cap still missing in `fetchWithRetry` |
+| `conversation:99` | Addressed | Author added the guard in `auth.ts` |
+
+How it works:
+
+- Up to 3 referenced files are pinned at the current head commit as a line-numbered window around the commented line, so "addressed vs still open" is judged on real code rather than the top of the file.
+- Context is bounded (~5400 characters). Feedback on files changed since the last reviewed commit, threads with replies (`outdated` anchors) and the AI's own findings are prioritised; truncation is marked in the prompt.
+- If the history call fails, the review still runs and the AI is told prior feedback was unavailable.
+- Findings already confirmed as still open are not re-posted as new inline comments.
 
 ## Architecture Overview
 

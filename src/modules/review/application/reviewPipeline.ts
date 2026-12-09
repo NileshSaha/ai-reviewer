@@ -9,7 +9,9 @@ import { buildValidDiffLinesMap, normalizeFilePath } from '../domain/diffLineVal
 import { Logger } from '../../../shared/types/logger';
 import { Clock } from '../../../shared/types/clock';
 import { GitHubReviewInput } from '../../github/domain/githubEntities';
-import { ReviewIssue, ReviewDecision } from '../../ai/application/aiTypes';
+import { ReviewIssue, ReviewDecision, FeedbackAssessment } from '../../ai/application/aiTypes';
+import { buildReviewContext } from './reviewContextBuilder';
+import { isStillOpenDuplicate } from '../domain/feedbackDedupe';
 
 export interface ReviewPipelineDeps {
   githubClient: GitHubClient;
@@ -125,6 +127,15 @@ export function createReviewPipeline(deps: ReviewPipelineDeps) {
         baseBranch: prDetails.baseBranch,
         headBranch: prDetails.headBranch,
         lastReviewedSha,
+        reviewContext: await buildReviewContext(
+          githubClient,
+          owner,
+          repo,
+          prNumber,
+          event.payload.headSha,
+          files.map((f) => f.filename),
+          log
+        ),
       };
 
       const aiResult = await aiProvider.generateReview(prForAI, diffContent);
@@ -141,6 +152,16 @@ export function createReviewPipeline(deps: ReviewPipelineDeps) {
         has_security_concern: aiResult.security !== null,
         has_perf_concern: aiResult.performance !== null,
       });
+
+      const previousFeedback: FeedbackAssessment[] = aiResult.previousFeedback ?? [];
+      if (previousFeedback.length > 0) {
+        log.info('Assessed prior feedback', {
+          assessed_count: previousFeedback.length,
+          addressed_count: previousFeedback.filter((item) => item.status === 'addressed').length,
+          still_open_count: previousFeedback.filter((item) => item.status === 'still_open').length,
+          cannot_verify_count: previousFeedback.filter((item) => item.status === 'cannot_verify').length,
+        });
+      }
 
       const decision = scorer.decide(aiResult.score, aiResult.summary, aiResult.verdict);
 
@@ -164,7 +185,12 @@ export function createReviewPipeline(deps: ReviewPipelineDeps) {
         }
       }
 
-      const inlineComments = buildInlineComments(decision, aiResult.issues, intersectedValidLinesMap);
+      const inlineComments = buildInlineComments(
+        decision,
+        aiResult.issues,
+        intersectedValidLinesMap,
+        previousFeedback
+      );
 
       if (decision.decision === 'REQUEST_CHANGES' && aiResult.issues.length > 0) {
         log.debug('Validated inline comments against diff hunks', {
@@ -288,7 +314,7 @@ function createDefaultClock(): ClockType {
 
 export function buildReviewBody(
   decision: ScoringResult,
-  aiResult: { score?: number; summary: string; strengths: string[]; issues: ReviewIssue[]; security: string | null; performance: string | null; overallComment: string },
+  aiResult: { score?: number; summary: string; strengths: string[]; issues: ReviewIssue[]; security: string | null; performance: string | null; overallComment: string; previousFeedback?: FeedbackAssessment[] },
   providerName: string,
   githubEvent: 'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES' = decision.decision as 'APPROVE' | 'REQUEST_CHANGES',
   hideScore: boolean = false
@@ -350,6 +376,23 @@ export function buildReviewBody(
     lines.push('### ⚡ Performance', '', 'No performance concerns identified.', '');
   }
 
+  const assessments = aiResult.previousFeedback ?? [];
+  if (assessments.length > 0) {
+    lines.push(
+      '### 🧭 Previous Feedback',
+      '',
+      'Assessment of feedback raised in earlier reviews against the current code.',
+      '',
+      '| Reference | Status | Note |',
+      '|-----------|--------|------|'
+    );
+    assessments.forEach((assessment) => {
+      const note = (assessment.note ?? '—').replace(/\|/g, '\\|');
+      lines.push(`| \`${assessment.reference}\` | ${feedbackStatusLabel(assessment.status)} | ${note} |`);
+    });
+    lines.push('');
+  }
+
   lines.push('### 📝 Verdict', '');
   if (githubEvent === 'APPROVE') {
     lines.push('This PR looks good to merge.');
@@ -381,10 +424,21 @@ export function deriveStatusLabel(githubEvent: 'APPROVE' | 'COMMENT' | 'REQUEST_
   return 'Suggestions';
 }
 
+/**
+ * Neutral labels for prior-feedback assessments. These must never contain the
+ * GitHub event token `REQUEST_CHANGES`.
+ */
+export function feedbackStatusLabel(status: FeedbackAssessment['status']): 'Addressed' | 'Still open' | 'Cannot verify' {
+  if (status === 'addressed') return 'Addressed';
+  if (status === 'still_open') return 'Still open';
+  return 'Cannot verify';
+}
+
 export function buildInlineComments(
   decision: ScoringResult,
   issues: ReviewIssue[],
-  validDiffLinesMap?: Map<string, Set<number>>
+  validDiffLinesMap?: Map<string, Set<number>>,
+  previousFeedback: FeedbackAssessment[] = []
 ): Array<{ path: string; line: number; body: string }> {
   if (decision.decision !== 'REQUEST_CHANGES') return [];
 
@@ -401,6 +455,10 @@ export function buildInlineComments(
         if (!validLines || !validLines.has(issue.line)) {
           return false;
         }
+      }
+      // Do not re-post a finding the AI just confirmed as still open elsewhere.
+      if (previousFeedback.length > 0 && isStillOpenDuplicate(issue, previousFeedback)) {
+        return false;
       }
       return true;
     })
